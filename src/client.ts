@@ -11,6 +11,7 @@
 // PTC 模式下 run_code 子调用中的 edit/write 同样显示去重 diff，按 callId 的 :code: 标记识别，从 argsRaw 动态构建。
 
 import * as React from 'react'
+import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 
 /** 文档对象，非浏览器环境下为 null。 */
 const DOC: Document | null = typeof document !== 'undefined' ? document : null
@@ -27,7 +28,7 @@ interface DiffOp {
 /** 行内高亮区间，左闭右开。 */
 type CharRange = readonly [number, number]
 
-/** 渲染行种类，path 为文件标题行，mid 为二次折叠提示行。 */
+/** 渲染行种类，path 为文件标题行，mid 为二次折叠提示行，plain 为片段内未变化的行。 */
 type LineKind = 'del' | 'add' | 'path' | 'mid' | 'plain'
 
 interface RenderLine {
@@ -53,6 +54,8 @@ interface CardModel {
   filePath: string | undefined
   state: CardState
   diffs: FileDiff[] | null
+  /** diff 是否取自 old_string/new_string 片段，是则连未变化的行一起显示。 */
+  snippet: boolean
   output: string | null
 }
 
@@ -87,10 +90,20 @@ interface DiffCardProps {
   inspect?: () => void
 }
 
+/** 槽位注册参数，工具卡片用 key，设置页用 id/order/label。 */
+interface SlotOptions {
+  name: string
+  key?: string
+  priority?: number
+  id?: string
+  order?: number
+  label?: string
+}
+
 /** 宿主 slots 服务的最小子集。 */
 interface SlotsService {
   inject(name: string, register: () => void | (() => void)): () => void
-  register(options: { name: string; key: string; priority: number }, component: (props: DiffCardProps) => React.ReactElement): () => void
+  register(options: SlotOptions, component: React.ComponentType<any>): () => void
 }
 
 /** 宿主 timer 服务的最小子集。 */
@@ -118,7 +131,22 @@ interface ExtraToolConfig {
 
 /** settings 命名空间 dsh-edit-diff 的解析值。 */
 interface PluginConfig {
+  /** 为 true 时完整展现工具意图，按 old_string 与 new_string 的全部内容显示。 */
+  showFullSnippet?: boolean
   extraTools?: ExtraToolConfig[]
+}
+
+/** 当前生效的卡片设置，由配置订阅写入，卡片各自订阅它重渲染。 */
+const cardSettings = {
+  showFullSnippet: true,
+  listeners: new Set<() => void>(),
+}
+
+/** 改写「显示完整片段」开关并通知所有已挂载卡片。 */
+function setShowFullSnippet(value: boolean): void {
+  if (cardSettings.showFullSnippet === value) return
+  cardSettings.showFullSnippet = value
+  for (const listener of cardSettings.listeners) listener()
 }
 
 /** 客户端配置表单服务的最小子集。 */
@@ -387,13 +415,21 @@ function alignBlock(olds: readonly string[], adds: readonly string[]): Array<[nu
   return pairs
 }
 
-/** 从 ops 构建渲染行，仅含真实差异；等长替换块按位置配对，不等长按相似度配对，配对行做行内字符高亮。 */
-function buildDiffLines(oldLines: readonly string[], newLines: readonly string[]): RenderLine[] {
+/**
+ * 从 ops 构建渲染行。keepSame 为 false 时仅含真实差异，为 true 时未变化的相同行也按顺序输出。
+ * 等长替换块按位置配对，不等长按相似度配对，配对行做行内字符高亮。
+ */
+function buildDiffLines(oldLines: readonly string[], newLines: readonly string[], keepSame: boolean): RenderLine[] {
   const ops = lineDiff(oldLines, newLines)
   const out: RenderLine[] = []
   let i = 0
   while (i < ops.length) {
-    if (ops[i]?.type === 'same') { i++; continue }
+    const same = ops[i]
+    if (same?.type === 'same') {
+      if (keepSame) out.push({ kind: 'plain', text: oldLines[same.a] ?? '', hl: [] })
+      i++
+      continue
+    }
     const dStart = i
     while (i < ops.length && ops[i]?.type === 'del') i++
     const addStart = i
@@ -442,12 +478,59 @@ function narrowDiffs(diffs: unknown): FileDiff[] | null {
   return out
 }
 
+/** 取到的 diff 及来源。snippet 为 true 表示取自 old_string/new_string 片段，可连相同行一起显示。 */
+interface DiffSource {
+  diffs: FileDiff[]
+  snippet: boolean
+}
+
+/** 从参数意图里取 diff：有旧文本与新文本按 edit 渲染，否则有整文件内容按 write 渲染。 */
+function intentDiffs(block: ToolBlock, spec: KeySpec | null): DiffSource | null {
+  if (spec === null) return null
+  const rawArgs = (block.call !== undefined ? block.call.argsRaw : block.argsRaw) ?? ''
+  const argsRaw = typeof rawArgs === 'string' ? rawArgs : ''
+  try {
+    const args: unknown = JSON.parse(argsRaw)
+    if (args !== null && typeof args === 'object') {
+      const record = args as Record<string, unknown>
+      const filePath = record[spec.pathKey]
+      if (typeof filePath === 'string' && filePath !== '') {
+        const oldText = record[spec.oldKey]
+        const newText = record[spec.newKey]
+        if (typeof oldText === 'string' && typeof newText === 'string') {
+          const diffs = narrowDiffs([{ path: filePath, oldText: oldText || null, newText }])
+          if (diffs !== null) return { diffs, snippet: true }
+        }
+        if (typeof record[spec.contentKey] === 'string') {
+          const diffs = narrowDiffs([{ path: filePath, oldText: null, newText: record[spec.contentKey] as string }])
+          if (diffs !== null) return { diffs, snippet: false }
+        }
+      }
+    }
+  } catch {}
+  return null
+}
+
+/** 旧版 DSH 的 callView/resultView 里带的 diff。 */
+function viewDiffs(view: unknown): DiffSource | null {
+  if (view === null || typeof view !== 'object' || (view as { card?: unknown }).card !== 'diff') return null
+  const narrowed = narrowDiffs((view as { diffs?: unknown }).diffs)
+  return narrowed === null ? null : { diffs: narrowed, snippet: false }
+}
+
 /** 从卡片数据块中取出 diff，取不到时回退到参数意图。 */
-function extractDiffs(block: ToolBlock, spec: KeySpec | null): FileDiff[] | null {
+function extractDiffs(block: ToolBlock, spec: KeySpec | null, showFullSnippet: boolean): DiffSource | null {
   const done = 'kind' in block
   // PTC 子调用标记：新版 DSH 用 parentCallId；旧版 callId 含 ':code:'，双兼容
   const subCall = block.parentCallId !== void 0 ||
     (typeof block.callId === 'string' && block.callId.includes(':code:'))
+  const failed = done && !subCall && block.isError === true
+
+  // 完整展现意图时改用 old_string/new_string 的全部内容，未变化的行也一并显示。
+  if (showFullSnippet && !failed) {
+    const snippet = intentDiffs(block, spec)
+    if (snippet !== null && snippet.snippet) return snippet
+  }
 
   // settled 且非错误：取真实应用的 diff，新版 DSH 存放在 block.meta.diffs。
   // 结构与内置 diffCardModel/appliedDiffs 同构，支持多 hunk。
@@ -457,7 +540,7 @@ function extractDiffs(block: ToolBlock, spec: KeySpec | null): FileDiff[] | null
       const diffs = (meta as { diffs?: unknown }).diffs
       if (Array.isArray(diffs) && diffs.length > 0) {
         const narrowed = narrowDiffs(diffs)
-        if (narrowed !== null) return narrowed
+        if (narrowed !== null) return { diffs: narrowed, snippet: false }
       }
     }
   }
@@ -465,38 +548,13 @@ function extractDiffs(block: ToolBlock, spec: KeySpec | null): FileDiff[] | null
   // 子调用 / running / 兜底：没有真实 diff，改为从参数意图推断。
   // running 的 argsRaw/name 在 block 顶层，settled 的挪到 block.call 上，两处兼容。
   // settled 失败同样不显示意图 diff，与内置 diffCardModel 一致。
-  if (done && !subCall && block.isError === true) return null
-  const rawArgs = (block.call !== undefined ? block.call.argsRaw : block.argsRaw) ?? ''
-  const argsRaw = typeof rawArgs === 'string' ? rawArgs : ''
-  if (spec !== null) {
-    try {
-      const args: unknown = JSON.parse(argsRaw)
-      if (args !== null && typeof args === 'object') {
-        const record = args as Record<string, unknown>
-        const filePath = record[spec.pathKey]
-        if (typeof filePath === 'string' && filePath !== '') {
-          const oldText = record[spec.oldKey]
-          const newText = record[spec.newKey]
-          if (typeof oldText === 'string' && typeof newText === 'string') {
-            return narrowDiffs([{ path: filePath, oldText: oldText || null, newText }])
-          }
-          if (typeof record[spec.contentKey] === 'string') {
-            return narrowDiffs([{ path: filePath, oldText: null, newText: record[spec.contentKey] as string }])
-          }
-        }
-      }
-    } catch {}
-  }
+  if (failed) return null
+  const intent = intentDiffs(block, spec)
+  if (intent !== null) return intent
 
   // 旧版 DSH 在 0.1.x 重构前没有以上字段，回退从 callView/resultView 读 diff。
-  if (!done) {
-    const callView = block.callView
-    if (callView === null || typeof callView !== 'object' || (callView as { card?: unknown }).card !== 'diff') return null
-    return narrowDiffs((callView as { diffs?: unknown }).diffs)
-  }
-  const resultView = block.resultView
-  if (resultView === null || typeof resultView !== 'object' || (resultView as { card?: unknown }).card !== 'diff') return null
-  return narrowDiffs((resultView as { diffs?: unknown }).diffs)
+  if (!done) return viewDiffs(block.callView)
+  return viewDiffs(block.resultView)
 }
 
 /** 汇总工具结果文本。 */
@@ -520,8 +578,16 @@ function firstLine(t: string): string {
   return n === -1 ? t : t.slice(0, n)
 }
 
+/** 把绝对路径按工作目录去前缀，卡片标题与复制文本共用。 */
+function relativePath(filePath: string, cwd: string | undefined): string {
+  if (cwd === undefined) return filePath
+  const root = cwd.replace(/[/\\]+$/, '')
+  if (filePath.startsWith(root + '/') || filePath.startsWith(root + '\\')) return filePath.slice(root.length + 1)
+  return filePath
+}
+
 /** 由数据块推导卡片模型。 */
-function buildCardModel(block: ToolBlock, toolName: string | undefined, cwd: string | undefined): CardModel {
+function buildCardModel(block: ToolBlock, toolName: string | undefined, cwd: string | undefined, showFullSnippet: boolean): CardModel {
   const done = 'kind' in block
   const spec = specFor(toolName)
   const rawArgs = done ? (block.call?.argsRaw ?? '') : (block.argsRaw ?? '')
@@ -546,15 +612,11 @@ function buildCardModel(block: ToolBlock, toolName: string | undefined, cwd: str
       summary = values.length > 0 ? firstLine(values[0] as string) : argsRaw
     } else summary = firstLine(argsRaw)
   } catch { summary = firstLine(argsRaw) }
-  if (filePath !== undefined) summary = filePath
-  if (filePath !== undefined && cwd !== undefined) {
-    const root = cwd.replace(/[/\\]+$/, '')
-    if (filePath.startsWith(root + '/') || filePath.startsWith(root + '\\')) summary = filePath.slice(root.length + 1)
-  }
+  if (filePath !== undefined) summary = relativePath(filePath, cwd)
   const title = kind === 'edit' ? 'Edit' : kind === 'write' ? 'Write' : (toolName ?? '')
-  const diffs = extractDiffs(block, spec)
+  const source = extractDiffs(block, spec, showFullSnippet)
   const output = done ? (resultText(block) || null) : null
-  return { title, summary, filePath, state, diffs, output }
+  return { title, summary, filePath, state, diffs: source === null ? null : source.diffs, snippet: source?.snippet ?? false, output }
 }
 
 // ==================== 组件 ====================
@@ -565,8 +627,14 @@ function DiffCard(props: DiffCardProps): React.ReactElement {
   const [open, setOpen] = React.useState(false)
   const [revealed, setRevealed] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
-  const m = buildCardModel(block, toolName, cwd)
-  const fileLines = m.diffs === null ? null : m.diffs.map(d => ({ path: d.path, lines: buildDiffLines(contentLines(d.oldText ?? ''), contentLines(d.newText)) }))
+  const [showFullSnippet, setShowFullSnippetState] = React.useState(cardSettings.showFullSnippet)
+  React.useEffect(() => {
+    const listener = (): void => { setShowFullSnippetState(cardSettings.showFullSnippet) }
+    cardSettings.listeners.add(listener)
+    return () => { cardSettings.listeners.delete(listener) }
+  }, [])
+  const m = buildCardModel(block, toolName, cwd, showFullSnippet)
+  const fileLines = m.diffs === null ? null : m.diffs.map(d => ({ path: relativePath(d.path, cwd), lines: buildDiffLines(contentLines(d.oldText ?? ''), contentLines(d.newText), m.snippet) }))
   const hasAny = fileLines !== null && fileLines.some(f => f.lines.length > 0)
   const displayLines = hasAny ? fileLines : null
   const addCount = displayLines === null ? 0 : displayLines.reduce((sum, f) => sum + f.lines.filter(l => l.kind === 'add').length, 0)
@@ -593,7 +661,7 @@ function DiffCard(props: DiffCardProps): React.ReactElement {
       const headN = Math.ceil(MAX / 2)
       flatLines = [
         ...rows.slice(0, headN),
-        { kind: 'mid', text: '⋯ 展开其余 ' + hidden + ' 行差异', hl: [] },
+        { kind: 'mid', text: '⋯ 展开其余 ' + hidden + ' 行', hl: [] },
         ...rows.slice(rows.length - (MAX - headN)),
       ]
     } else {
@@ -606,8 +674,9 @@ function DiffCard(props: DiffCardProps): React.ReactElement {
     if (m.filePath !== undefined && openFile !== undefined) openFile(m.filePath)
   }
   const onCopy = (): void => {
-    if (copied || flatLines === null || flatLines.length === 0) return
-    const txt = flatLines.map(l => l.kind === 'del' ? '- ' + l.text : l.kind === 'add' ? '+ ' + l.text : l.text).join('\n')
+    if (copied || displayLines === null) return
+    const txt = buildCopyText(displayLines)
+    if (txt === '') return
     copyTextIntoClipboard(txt)
     setCopied(true)
     const timeout = timerRef.timeout
@@ -667,6 +736,145 @@ function DiffCard(props: DiffCardProps): React.ReactElement {
   )
 }
 
+/** 复制用的代码围栏，长度必须超过正文里最长的反引号串，否则内容会提前闭合围栏。 */
+function fenceFor(body: string): string {
+  let longest = 2
+  for (const run of body.match(/`+/g) ?? []) {
+    if (run.length > longest) longest = run.length
+  }
+  return '`'.repeat(longest + 1)
+}
+
+/** 把各文件的显示行拼成 markdown diff 代码块，块前写文件路径，粘贴到文档里直接是 diff 块。 */
+function buildCopyText(fileLines: readonly { path: string; lines: readonly RenderLine[] }[]): string {
+  const blocks: string[] = []
+  for (const file of fileLines) {
+    const body = file.lines
+      .filter(line => line.kind === 'del' || line.kind === 'add' || line.kind === 'plain')
+      .map(line => line.kind === 'del' ? '-' + line.text : line.kind === 'add' ? '+' + line.text : ' ' + line.text)
+      .join('\n')
+    if (body === '') continue
+    const fence = fenceFor(body)
+    blocks.push(file.path + '\n\n' + fence + 'diff\n' + body + '\n' + fence)
+  }
+  return blocks.join('\n\n')
+}
+
+// ==================== 设置页 ====================
+
+/** 设置表单的命名空间，与包名一致。 */
+const SETTINGS_NS = 'dsh-edit-diff'
+
+/** 一个命名空间的设置表单视图。 */
+interface NamespaceView {
+  ns: string
+  value: unknown
+  revision: number
+}
+
+/** describe 的返回结构，只取用到的字段。 */
+interface DescribeValue {
+  writable: boolean
+  namespaces: NamespaceView[]
+}
+
+/** 远端调用统一的结果信封。 */
+type RemoteResult<T> = { ok: true; value: T } | { ok: false; error: { message?: string } }
+
+/** 设置远端接口。 */
+interface SettingsRemote {
+  describe(): Promise<RemoteResult<DescribeValue>>
+  update(ns: string, patch: Record<string, unknown>, revision?: number): Promise<RemoteResult<NamespaceView>>
+}
+
+/** 从配置值里读完整片段开关，缺省按开启处理。 */
+function readShowFullSnippet(value: unknown): boolean {
+  return !(typeof value === 'object' && value !== null && (value as { showFullSnippet?: unknown }).showFullSnippet === false)
+}
+
+/** 远端失败转成一行可读文案。 */
+function remoteFailure(error: { message?: string } | undefined): string {
+  const message = error?.message
+  return typeof message === 'string' && message.trim() !== '' ? message : '设置写入失败'
+}
+
+/** 设置页里的一行开关，沿用内置设置页的行样式。 */
+function EditDiffSettings(props: { remote?: SettingsRemote }): React.ReactElement {
+  const { remote } = props
+  const [status, setStatus] = React.useState<'loading' | 'ready' | 'saving' | 'error'>('loading')
+  const [writable, setWritable] = React.useState(false)
+  const [snippet, setSnippet] = React.useState(cardSettings.showFullSnippet)
+  const [message, setMessage] = React.useState<string | null>(null)
+  const revisionRef = React.useRef(0)
+
+  React.useEffect(() => {
+    let alive = true
+    void (async () => {
+      if (remote === undefined) {
+        setStatus('error')
+        setMessage('设置服务不可用，无法读写配置。')
+        return
+      }
+      let result
+      try {
+        result = await remote.describe()
+      } catch (error) {
+        if (alive) { setStatus('error'); setMessage(String(error)) }
+        return
+      }
+      if (!alive) return
+      if (!result.ok) { setStatus('error'); setMessage(remoteFailure(result.error)); return }
+      const view = result.value.namespaces.find(entry => entry.ns === SETTINGS_NS)
+      if (view === undefined) { setStatus('error'); setMessage('找不到本插件的配置条目，可能尚未挂载。'); return }
+      const current = readShowFullSnippet(view.value)
+      revisionRef.current = view.revision
+      setWritable(result.value.writable)
+      setSnippet(current)
+      setShowFullSnippet(current)
+      setStatus('ready')
+    })()
+    return () => { alive = false }
+  }, [remote])
+
+  const save = (next: boolean): void => {
+    if (remote === undefined) return
+    setStatus('saving')
+    setMessage(null)
+    void (async () => {
+      let result
+      try {
+        result = await remote.update(SETTINGS_NS, { showFullSnippet: next }, revisionRef.current)
+      } catch (error) {
+        setStatus('error'); setMessage(String(error)); return
+      }
+      if (!result.ok) { setStatus('error'); setMessage(remoteFailure(result.error)); return }
+      const applied = readShowFullSnippet(result.value.value)
+      revisionRef.current = result.value.revision
+      setSnippet(applied)
+      setShowFullSnippet(applied)
+      setStatus('ready')
+    })()
+  }
+
+  if (status === 'loading') {
+    return React.createElement('div', { className: 'edd-set' },
+      React.createElement('p', { className: 'edd-set-desc' }, '读取设置中…'))
+  }
+  const disabled = !writable || status === 'saving'
+  return React.createElement('div', { className: 'edd-set' },
+    React.createElement('p', { className: 'edd-set-desc edd-set-intro' }, '卡片默认完整展现工具调用的意图，也就是 old_string 与 new_string 的全部内容。关闭下面的开关后，只显示真实差异行。'),
+    React.createElement('div', { className: 'edd-set-row' },
+      React.createElement('div', { className: 'edd-set-text' },
+        React.createElement('div', { className: 'edd-set-title' }, '显示完整片段'),
+        React.createElement('div', { className: 'edd-set-desc' }, '连 old_string 与 new_string 里未变化的行一起显示。')
+      ),
+      React.createElement(Switch, { checked: snippet, disabled, label: '显示完整片段', onChange: save })
+    ),
+    message !== null && React.createElement('p', { className: 'edd-set-error' }, message),
+    !writable && status !== 'error' && React.createElement('p', { className: 'edd-set-desc' }, '当前 profile 不接受写入，开关不可用。')
+  )
+}
+
 // ==================== 剪贴板与样式 ====================
 
 /** 宿主 timer 服务的时间回调，未注入时为 null。 */
@@ -706,11 +914,13 @@ const CSS = [
   '.edd-body{position:relative;margin:8px 0;background:var(--dsw-alias-markdown-code-block);border-radius:12px;font:var(--dsw-font-markdown-code-block);overflow-x:auto;overflow-y:hidden;padding:12px 14px 12px 14px;box-sizing:border-box;}',
   '.edd-copy{position:absolute;top:8px;right:12px;z-index:1;background-color:transparent;border:none;padding:0;margin:0;color:var(--dsw-alias-label-secondary);cursor:pointer;font:var(--dsw-font-xs-13);}',
   '.edd-copy:hover{color:var(--dsw-alias-label-primary);}',
-  '.edd-path{color:var(--dsw-alias-label-primary);font-weight:600;padding-right:56px;}',
-  '.edd-line{min-height:22px;white-space:pre;}',
+  '.edd-path{color:var(--dsw-alias-label-primary);font-weight:600;padding:0 56px 0 0;}',
+  '.edd-line{position:relative;min-height:22px;padding-left:2ch;white-space:pre;}',
+  '.edd-marker{position:absolute;left:0;top:0;width:1ch;color:inherit;opacity:1;user-select:none;}',
+  '.edd-plain-line{color:var(--dsw-alias-label-secondary);}',
   '.edd-del{color:var(--dsw-alias-state-error-primary);}',
   '.edd-add{color:var(--dsw-alias-state-success-primary);}',
-  '.edd-marker{color:inherit;opacity:1;user-select:none;}',
+
   '.edd-plain{white-space:pre;}',
   '.edd-empty{opacity:.5;font-style:italic;}',
   '.edd-hl{text-decoration:underline;text-decoration-thickness:2px;text-decoration-color:currentColor;font-weight:600;}',
@@ -724,6 +934,13 @@ const CSS = [
   '.edd-inspect{display:inline-flex;align-items:center;gap:4px;margin:0;padding:2px 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);font-size:11px;line-height:16px;cursor:pointer;opacity:0;transition:opacity .12s ease;}',
   '.edd-root:hover .edd-inspect,.edd-inspect:focus-visible{opacity:1;}',
   '.edd-inspect:hover{background:var(--dsw-alias-interactive-bg-hover-solid);color:var(--dsw-alias-label-primary);}',
+  '.edd-set{display:flex;flex-direction:column;max-width:720px;padding:2px 0 8px;}',
+  '.edd-set-intro{margin:0 0 8px;}',
+  '.edd-set-row{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2);}',
+  '.edd-set-text{min-width:0;}',
+  '.edd-set-title{font-size:14px;line-height:20px;color:var(--dsw-alias-label-primary);}',
+  '.edd-set-desc{margin:0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;word-break:break-word;}',
+  '.edd-set-error{margin:8px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary);word-break:break-word;}',
 ].join('')
 
 let styleTag: HTMLStyleElement | null = null
@@ -769,6 +986,18 @@ const plugin = {
       }
     })
 
+    // 设置页：一个开关控制卡片是否显示 old_string/new_string 的完整片段。
+    // remote.settings 是可选依赖，缺服务时卡片照常接管，只是没有开关入口。
+    ctx.inject?.(['remote.settings'], (settingsCtx) => {
+      const remote = settingsCtx.get?.('remote') as { settings?: SettingsRemote } | undefined
+      slots.inject('settings.section', () => slots.register({
+        name: 'settings.section',
+        id: 'edit-diff',
+        order: 45,
+        label: '质量 diff',
+      }, () => React.createElement(EditDiffSettings, { remote: remote?.settings })))
+    })
+
     // extraTools 经插件 entry 的配置表单到达。没有配置表单时上面两张卡片照常工作。
     if (typeof ctx.inject !== 'function') return
     ctx.inject(['configForms'], (settingsCtx) => {
@@ -780,6 +1009,7 @@ const plugin = {
       const sync = (): void => {
         if (typeof disposeExtra === 'function') disposeExtra()
         const value = scope.getSnapshot().value
+        setShowFullSnippet(readShowFullSnippet(value))
         const tools = Array.isArray(value?.extraTools) ? value.extraTools : []
         extraSpecs.clear()
         // slots.inject 返回注销函数，slots.register 也是；两者都要收起来，否则旧注册留在槽位里，下一次 sync 会对同 key 同 priority 再注册一次并抛错。
