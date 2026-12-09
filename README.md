@@ -1,6 +1,6 @@
 # DSH·质量 diff
 
-接管 DSH 浏览器的 `edit` / `write` 工具卡片，用近线性行级 diff 做真正的差异展示，消除内置 DiffBlock 把「未变化的相同行」在删除区红 `-` 行和新增区绿 `+` 行各渲染一遍的重复。
+接管 DSH 浏览器的 `edit` / `write` 工具卡片，完整展现模型提交给工具的内容：默认取出 `old_string` 与 `new_string` 的全部行逐行显示，变化行用红绿与行内高亮标出，不再像内置 DiffBlock 那样拿整文件 diff 把未变化的相同行在红绿两区各渲染一遍。
 
 渲染全在浏览器端，主机端半身只负责把配置转成 settings 命名空间。单击即换新渲染，不碰 DSH 源码。
 
@@ -20,15 +20,16 @@
 
 ## 功能
 
-- **仅差异行**：完全相同行直接不渲染，只显示真实变化的删除行红 `-` 与新增行绿 `+`，消除重复。
+- **完整展现工具意图**：默认按 `old_string` 与 `new_string` 的全部内容逐行呈现，未变化的行也显示，变化行红绿高亮与行内下划线；设置里关掉 `showFullSnippet` 就只显示真实差异行。
+- **仅差异行**：关掉完整片段开关后，完全相同行直接不渲染，只显示真实变化的删除行红 `-` 与新增行绿 `+`，消除重复。
 - **行内字符高亮**：替换对再做字符级 diff，用下划线在行内标出真正改动的字符，而不是整行糊在一起。
 - **替换配对**：删增行数相等时按位置逐一配对，一整段中文改写也能保留行内高亮；行数不等时按行相似度做单调对齐，表头对表头、数据行对数据行，只有多出来的行单独显示；一行都配不上时回退按位置配对，不再整块红绿糊在一起。
 - **近线性算法**：先做公共前缀/后缀收缩线性，仅对中间小差异带运行 Myers diff，复杂度与差异量成正比而非平方，超大文件也流畅。
 - **单行过长保护**：一行改动区超过 512 字符时不再逐字符对齐，整段标成改动；行级差异超过 600 行同样退化为整块删除加新增，宁可不精细也不让页面卡死。
 - **默认收起**：卡片默认一行摘要，点开才显示 diff 体，不刷屏。
-- **长 diff 二次折叠**：展开后若差异行超 14 行，折成头 +「⋯ 展开其余 N 行差异」+ 尾，点开才全量。
+- **长 diff 二次折叠**：展开后若行数超 14 行，折成头 +「⋯ 展开其余 N 行」+ 尾，点开才全量。
 - **对齐原生观感**：字号、圆角、配色复用内置 DiffBlock/ToolRow 同一批 `--dsw-*` 主题变量，视觉上就是原生卡片。
-- **复制与统计**：复制只含差异行，`- `/`+ ` 前缀；底部 `└ +A -R · N file(s)` 变更统计。
+- **复制与统计**：复制成 markdown diff 代码块，块前写相对路径，删除行 `-`、新增行 `+`、未变化行一个空格前缀；底部 `└ +A -R · N file(s)` 变更统计。
 - **单文件与多文件**：`edit` / `write` 双双接管，覆盖新建只显示绿色新增，纯删、多 hunk 等场景。
 - **PTC 模式兼容**：`run_code` 子调用中的 `edit` / `write` 同样显示优化后的修改 diff，通过 `callId` 中的 `:code:` 标记识别子调用。注意 `write` 是全文件覆写，无旧内容，只能显示全新增；想看精确 diff 应使用 `edit`。
 - **接管其他工具**：`extraTools` 让 [dsh-remote-file-system](https://github.com/better-er/dsh-remote-file-system) 的 `edit_remote`、`write_remote` 一并使用优化显示，插件已默认开启这两个，参数名不同的工具可逐项覆盖。
@@ -38,7 +39,8 @@
 |  | 效果图 |
 | --- | --- |
 | 原版 diff | ![原版离谱显示](docs/原版diff.webp) |
-| 本插件 | ![插件优化显示](docs/优化diff.webp) |
+| 优化 diff | ![插件优化显示](docs/优化diff.webp) |
+| 意图 diff | ![完整展现工具意图](docs/意图diff.webp) |
 
 ## 演示视频
 
@@ -79,6 +81,20 @@ dsh plugin --profile web remove dsh-edit-diff
 彻底移除，重启 DSH web 后不再加载。
 
 ## 配置
+
+### 完整展现工具意图
+
+设置里打开「质量 diff」这一页，`edit` 型卡片默认按 `old_string` 与 `new_string` 的全部内容逐行显示，未变化的行也在内。关掉「显示完整片段」开关后只显示真实差异行。
+
+开关写的是 `showFullSnippet`，默认 `true`，也可以在 profile 的 `cordis.patch.yml` 里直接关掉：
+
+```yaml
+- id: dsh-edit-diff
+  config:
+    showFullSnippet: false
+```
+
+### 额外工具
 
 `extraTools` 列出 `edit` 与 `write` 之外要接管的工具。每条写工具名和读取参数用的参数名，参数名省略时按 `file_path`、`old_string`、`new_string`、`content` 取值。
 
@@ -123,11 +139,11 @@ dsh plugin --profile web remove dsh-edit-diff
 - 是**标准形态的 dsh client 插件**，声明 `dsh.client`，导出 `./client`。
 - 同时声明了 `dsh.bundle`，因此也是一个**自挂载的 bundle 层插件**：用 `dsh plugin --profile <name> add` 从 GitHub 安装后，会被自动识别为 profile layer 并挂载，无需手工写组合 entry。
 - 主机端半身在 `ctx.inject(['settings'], ...)` 子级里以 effect 注册 `settings.configure({ auto: false }, ctx.fiber)`，声明本插件自带配置页面；配置字段用 `.volatile()` 声明后才会出现在设置表单中。浏览器端拿不到 cordis 配置，改用 `ctx.configForms.get('dsh-edit-diff')` 读解析后的值，这是双半插件传配置的唯一通道。
-- **UI 挂载点**：接管 keyed 槽位 `tool.call.toolview` 的 `edit` 与 `write` 两个 key，以及 `extraTools` 里声明的每个工具名。
+- **UI 挂载点**：接管 keyed 槽位 `tool.call.toolview` 的 `edit` 与 `write` 两个 key，以及 `extraTools` 里声明的每个工具名；另在 `settings.section` 槽位注册「质量 diff」设置页，开关经 remote settings 写回 profile。
 - **遮蔽而非冲突**：注册时显式传 `priority: -1`低于内置 `file-mutation-toolview` 的默认 0，用更低优先级遮蔽默认渲染，而不是在同一优先级上 clash。
 - **PTC 模式**：通过 `callId` 包含 `:code:` 判断是否为 `run_code` 子调用，从 `argsRaw` 中提取 `old_string`/`new_string` 即 `edit` 或 `content` 即 `write` 动态构建 diff。
 - **构建型**：TypeScript 源码位于 `src/`，`pnpm build` 通过 tsdown 生成 `lib/index.js`、`lib/index.d.ts`、`lib/client.js` 与 sourcemap，运行时只加载 `lib/` 发布产物。
-- diff 算法就地内联，浏览器端只向宿主模块表请求 react；主机端向宿主解析 `@deepseek-ai/schemastery`。
+- diff 算法就地内联，浏览器端只向宿主模块表请求 react 与 `@deepseek-ai/dsh-client-ui-primitives`；主机端向宿主解析 `@deepseek-ai/schemastery`。
 
 本地开发：
 
