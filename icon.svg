@@ -1,0 +1,16 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="edit-diff-minus" x1="7" y1="7" x2="22" y2="23" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#86B8F5" />
+      <stop offset="1" stop-color="#5269E1" />
+    </linearGradient>
+    <linearGradient id="edit-diff-plus" x1="14" y1="13" x2="29" y2="29" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6AECB6" />
+      <stop offset="1" stop-color="#37A6B1" />
+    </linearGradient>
+  </defs>
+  <rect x="7" y="7" width="15" height="15" rx="3.5" fill="url(#edit-diff-minus)" fill-opacity="0.88" />
+  <path d="M11 14.5h7" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" />
+  <rect x="14" y="14" width="15" height="15" rx="3.5" fill="url(#edit-diff-plus)" />
+  <path d="M21.5 18v7M18 21.5h7" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" />
+</svg>
