@@ -3,8 +3,8 @@
 // 构建产物通过 window.__ModuleLoader__.load 注册模块表条目，React 由宿主模块加载器解析。
 // 默认导出 Cordis 插件对象，由浏览器内核挂载。
 //
-// 接管 edit/write 工具卡片：内置 DiffBlock 对新旧全文逐行染色且不做行级匹配，相同行在红绿两区各渲染一遍。
-// 本插件接管 tool.call.toolview 的 edit/write key，用近线性行级 diff 跳过相同行，替换行做字符级下划线高亮。
+// 接管 edit/write/apply_patch 工具卡片：内置 DiffBlock 对新旧全文逐行染色且不做行级匹配，相同行在红绿两区各渲染一遍。
+// 本插件接管 tool.call.toolview 的 edit/write/apply_patch key，用近线性行级 diff 跳过相同行，替换行做字符级下划线高亮。
 // 单行改动区过大时跳过逐字符对齐，整段标记，避免 Myers 的平方级 trace 把页面拖死。
 // 视觉对齐内置 DiffBlock/ToolRow。卡片默认收起，长 diff 二次折叠。
 //
@@ -12,6 +12,8 @@
 
 import * as React from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { parsePatch } from '@deepseek-ai/dsh-fs-patch'
+import type { PatchOperation } from '@deepseek-ai/dsh-fs-patch'
 
 /** 文档对象，非浏览器环境下为 null。 */
 const DOC: Document | null = typeof document !== 'undefined' ? document : null
@@ -183,6 +185,9 @@ function toKeySpec(tool: ExtraToolConfig): KeySpec {
     contentKey: tool.contentKey ?? DEFAULT_SPEC.contentKey,
   }
 }
+
+/** apply_patch 的 wire 工具名。 */
+const PATCH_TOOL = 'apply_patch'
 
 /** 取工具名对应的参数名，非本插件接管的工具返回 null。 */
 function specFor(toolName: string | undefined): KeySpec | null {
@@ -484,31 +489,59 @@ interface DiffSource {
   snippet: boolean
 }
 
-/** 从参数意图里取 diff：有旧文本与新文本按 edit 渲染，否则有整文件内容按 write 渲染。 */
-function intentDiffs(block: ToolBlock, spec: KeySpec | null): DiffSource | null {
-  if (spec === null) return null
-  const rawArgs = (block.call !== undefined ? block.call.argsRaw : block.argsRaw) ?? ''
-  const argsRaw = typeof rawArgs === 'string' ? rawArgs : ''
+/** 从已解析的参数里取 diff：有旧文本与新文本按 edit 渲染，否则有整文件内容按 write 渲染。 */
+function intentDiffs(args: Record<string, unknown> | null, spec: KeySpec | null): DiffSource | null {
+  if (spec === null || args === null) return null
+  const filePath = args[spec.pathKey]
+  if (typeof filePath === 'string' && filePath !== '') {
+    const oldText = args[spec.oldKey]
+    const newText = args[spec.newKey]
+    if (typeof oldText === 'string' && typeof newText === 'string') {
+      const diffs = narrowDiffs([{ path: filePath, oldText: oldText || null, newText }])
+      if (diffs !== null) return { diffs, snippet: true }
+    }
+    if (typeof args[spec.contentKey] === 'string') {
+      const diffs = narrowDiffs([{ path: filePath, oldText: null, newText: args[spec.contentKey] as string }])
+      if (diffs !== null) return { diffs, snippet: false }
+    }
+  }
+  return null
+}
+
+/** 把 argsRaw 解析成参数对象，不是 JSON 对象时返回 null。 */
+function parseArgsRecord(argsRaw: string): Record<string, unknown> | null {
   try {
-    const args: unknown = JSON.parse(argsRaw)
-    if (args !== null && typeof args === 'object') {
-      const record = args as Record<string, unknown>
-      const filePath = record[spec.pathKey]
-      if (typeof filePath === 'string' && filePath !== '') {
-        const oldText = record[spec.oldKey]
-        const newText = record[spec.newKey]
-        if (typeof oldText === 'string' && typeof newText === 'string') {
-          const diffs = narrowDiffs([{ path: filePath, oldText: oldText || null, newText }])
-          if (diffs !== null) return { diffs, snippet: true }
-        }
-        if (typeof record[spec.contentKey] === 'string') {
-          const diffs = narrowDiffs([{ path: filePath, oldText: null, newText: record[spec.contentKey] as string }])
-          if (diffs !== null) return { diffs, snippet: false }
-        }
+    const parsed: unknown = JSON.parse(argsRaw)
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null
+  } catch { return null }
+}
+
+/** 从已经解析的参数对象里取 apply_patch 的操作列表；input 缺失或语法有误时返回 null。 */
+function patchOperations(args: Record<string, unknown> | null): PatchOperation[] | null {
+  if (args === null) return null
+  const input = args.input
+  if (typeof input !== 'string') return null
+  try { return parsePatch(input) } catch { return null }
+}
+
+/** 从 apply_patch 的操作列表取意图 diff：add 取新增全文，update 按 hunk 逐个取旧行与新行。 */
+function patchIntentDiffs(operations: readonly PatchOperation[] | null | undefined): DiffSource | null {
+  if (operations === null || operations === undefined) return null
+  const diffs: FileDiff[] = []
+  for (const operation of operations) {
+    if (operation.kind === 'add') {
+      diffs.push({ path: operation.path, oldText: null, newText: operation.content })
+    } else if (operation.kind === 'update') {
+      for (const hunk of operation.hunks) {
+        const oldText = hunk.oldLines.join('\n')
+        const newText = hunk.newLines.join('\n')
+        diffs.push({ path: operation.path, oldText: oldText === '' ? null : oldText, newText })
       }
     }
-  } catch {}
-  return null
+  }
+  return diffs.length === 0 ? null : { diffs, snippet: true }
 }
 
 /** 旧版 DSH 的 callView/resultView 里带的 diff。 */
@@ -519,17 +552,33 @@ function viewDiffs(view: unknown): DiffSource | null {
 }
 
 /** 从卡片数据块中取出 diff，取不到时回退到参数意图。 */
-function extractDiffs(block: ToolBlock, spec: KeySpec | null, showFullSnippet: boolean): DiffSource | null {
+function extractDiffs(
+  block: ToolBlock,
+  args: Record<string, unknown> | null,
+  spec: KeySpec | null,
+  showFullSnippet: boolean,
+  patchOps?: readonly PatchOperation[] | null,
+): DiffSource | null {
   const done = 'kind' in block
   // PTC 子调用标记：新版 DSH 用 parentCallId；旧版 callId 含 ':code:'，双兼容
   const subCall = block.parentCallId !== void 0 ||
     (typeof block.callId === 'string' && block.callId.includes(':code:'))
   const failed = done && !subCall && block.isError === true
+  // 部分应用的 apply_patch 只看 meta 里的真实改动，不再把整份补丁意图当成结果。
+  const stopped = done && !subCall && metaStopped(block)
+  const patchTool = patchOps !== undefined
+  // input 里没有 delete 的旧内容，含 delete 的补丁在 settle 后改读 meta.diffs。
+  const patchHasDelete = patchOps !== undefined && patchOps !== null
+    && patchOps.some(operation => operation.kind === 'delete')
 
   // 完整展现意图时改用 old_string/new_string 的全部内容，未变化的行也一并显示。
-  if (showFullSnippet && !failed) {
-    const snippet = intentDiffs(block, spec)
+  if (showFullSnippet && !failed && !stopped && !patchHasDelete) {
+    const snippet = intentDiffs(args, spec)
     if (snippet !== null && snippet.snippet) return snippet
+    if (patchTool) {
+      const patch = patchIntentDiffs(patchOps)
+      if (patch !== null) return patch
+    }
   }
 
   // settled 且非错误：取真实应用的 diff，新版 DSH 存放在 block.meta.diffs。
@@ -548,9 +597,13 @@ function extractDiffs(block: ToolBlock, spec: KeySpec | null, showFullSnippet: b
   // 子调用 / running / 兜底：没有真实 diff，改为从参数意图推断。
   // running 的 argsRaw/name 在 block 顶层，settled 的挪到 block.call 上，两处兼容。
   // settled 失败同样不显示意图 diff，与内置 diffCardModel 一致。
-  if (failed) return null
-  const intent = intentDiffs(block, spec)
+  if (failed || stopped) return null
+  const intent = intentDiffs(args, spec)
   if (intent !== null) return intent
+  if (patchTool) {
+    const patch = patchIntentDiffs(patchOps)
+    if (patch !== null) return patch
+  }
 
   // 旧版 DSH 在 0.1.x 重构前没有以上字段，回退从 callView/resultView 读 diff。
   if (!done) return viewDiffs(block.callView)
@@ -586,35 +639,59 @@ function relativePath(filePath: string, cwd: string | undefined): string {
   return filePath
 }
 
+/** apply_patch 的 meta.stopped 为 true 时按失败状态显示。 */
+function metaStopped(block: ToolBlock): boolean {
+  const meta = block.meta
+  return meta !== null && typeof meta === 'object' && !Array.isArray(meta)
+    && (meta as { stopped?: unknown }).stopped === true
+}
+
 /** 由数据块推导卡片模型。 */
 function buildCardModel(block: ToolBlock, toolName: string | undefined, cwd: string | undefined, showFullSnippet: boolean): CardModel {
   const done = 'kind' in block
   const spec = specFor(toolName)
+  const patchTool = toolName === PATCH_TOOL
   const rawArgs = done ? (block.call?.argsRaw ?? '') : (block.argsRaw ?? '')
   const argsRaw = typeof rawArgs === 'string' ? rawArgs : ''
-  const state: CardState = !done ? 'running' : block.error?.code === 'interrupted' ? 'stopped' : block.isError === true ? 'error' : 'ok'
+  const state: CardState = !done ? 'running' : block.error?.code === 'interrupted' ? 'stopped' : block.isError === true || metaStopped(block) ? 'error' : 'ok'
+  const args = parseArgsRecord(argsRaw)
+  const patchOps = patchTool ? patchOperations(args) : null
   let kind: 'edit' | 'write' | null = toolName === 'edit' ? 'edit' : toolName === 'write' ? 'write' : null
   let filePath: string | undefined
   let summary = ''
-  try {
-    const parsed: unknown = JSON.parse(argsRaw)
-    if (parsed !== null && typeof parsed === 'object') {
-      const record = parsed as Record<string, unknown>
-      const p = (spec === null ? undefined : record[spec.pathKey]) ?? record.path
-      if (typeof p === 'string' && p !== '') filePath = firstLine(p)
-      if (kind === null && spec !== null) {
-        const oldText = record[spec.oldKey]
-        const newText = record[spec.newKey]
-        if (typeof oldText === 'string' && typeof newText === 'string') kind = 'edit'
-        else if (typeof record[spec.contentKey] === 'string') kind = 'write'
+  if (args === null) summary = firstLine(argsRaw)
+  else if (patchTool) {
+    if (patchOps !== null && patchOps.length > 0) {
+      const labels = patchOps.map((operation): string => {
+        if (operation.kind === 'update' && operation.moveTo !== undefined) {
+          return relativePath(operation.path, cwd) + ' → ' + relativePath(operation.moveTo, cwd)
+        }
+        return relativePath(operation.path, cwd)
+      })
+      if (patchOps.length === 1) {
+        const only = patchOps[0] as PatchOperation
+        summary = labels[0] as string
+        if (only.kind === 'add' || (only.kind === 'update' && only.moveTo === undefined)) filePath = firstLine(only.path)
+        else if (only.kind === 'update' && only.moveTo !== undefined) filePath = firstLine(only.moveTo)
+      } else {
+        summary = patchOps.length + ' files · ' + labels.join(', ')
       }
-      const values = Object.values(record).filter((v): v is string => typeof v === 'string' && v !== '')
-      summary = values.length > 0 ? firstLine(values[0] as string) : argsRaw
-    } else summary = firstLine(argsRaw)
-  } catch { summary = firstLine(argsRaw) }
-  if (filePath !== undefined) summary = relativePath(filePath, cwd)
-  const title = kind === 'edit' ? 'Edit' : kind === 'write' ? 'Write' : (toolName ?? '')
-  const source = extractDiffs(block, spec, showFullSnippet)
+    }
+  } else {
+    const p = (spec === null ? undefined : args[spec.pathKey]) ?? args.path
+    if (typeof p === 'string' && p !== '') filePath = firstLine(p)
+    if (kind === null && spec !== null) {
+      const oldText = args[spec.oldKey]
+      const newText = args[spec.newKey]
+      if (typeof oldText === 'string' && typeof newText === 'string') kind = 'edit'
+      else if (typeof args[spec.contentKey] === 'string') kind = 'write'
+    }
+    const values = Object.values(args).filter((v): v is string => typeof v === 'string' && v !== '')
+    summary = values.length > 0 ? firstLine(values[0] as string) : argsRaw
+  }
+  if (filePath !== undefined && !patchTool) summary = relativePath(filePath, cwd)
+  const title = kind === 'edit' ? 'Edit' : kind === 'write' ? 'Write' : patchTool ? 'Apply patch' : (toolName ?? '')
+  const source = extractDiffs(block, args, spec, showFullSnippet, patchTool ? patchOps : undefined)
   const output = done ? (resultText(block) || null) : null
   return { title, summary, filePath, state, diffs: source === null ? null : source.diffs, snippet: source?.snippet ?? false, output }
 }
@@ -639,7 +716,7 @@ function DiffCard(props: DiffCardProps): React.ReactElement {
   const displayLines = hasAny ? fileLines : null
   const addCount = displayLines === null ? 0 : displayLines.reduce((sum, f) => sum + f.lines.filter(l => l.kind === 'add').length, 0)
   const delCount = displayLines === null ? 0 : displayLines.reduce((sum, f) => sum + f.lines.filter(l => l.kind === 'del').length, 0)
-  const files = m.diffs === null ? 0 : m.diffs.length
+  const files = m.diffs === null ? 0 : new Set(m.diffs.map(d => d.path)).size
   const hasContent = displayLines !== null || m.output !== null
   const expandable = hasContent
   const status = m.state === 'running' ? '运行中' : m.state === 'error' ? '失败' : m.state === 'stopped' ? '已中断' : null
@@ -862,11 +939,11 @@ function EditDiffSettings(props: { remote?: SettingsRemote }): React.ReactElemen
   }
   const disabled = !writable || status === 'saving'
   return React.createElement('div', { className: 'edd-set' },
-    React.createElement('p', { className: 'edd-set-desc edd-set-intro' }, '卡片默认完整展现工具调用的意图，也就是 old_string 与 new_string 的全部内容。关闭下面的开关后，只显示真实差异行。'),
+    React.createElement('p', { className: 'edd-set-desc edd-set-intro' }, '卡片默认完整展现工具调用的意图：edit 取 old_string 与 new_string 的全部内容，apply_patch 取 hunk 的全部上下文行。关闭下面的开关后，只显示真实差异行。'),
     React.createElement('div', { className: 'edd-set-row' },
       React.createElement('div', { className: 'edd-set-text' },
         React.createElement('div', { className: 'edd-set-title' }, '显示完整片段'),
-        React.createElement('div', { className: 'edd-set-desc' }, '连 old_string 与 new_string 里未变化的行一起显示。')
+        React.createElement('div', { className: 'edd-set-desc' }, '连 old_string、new_string 或 patch hunk 里未变化的行一起显示。')
       ),
       React.createElement(Switch, { checked: snippet, disabled, label: '显示完整片段', onChange: save })
     ),
@@ -980,9 +1057,11 @@ const plugin = {
       // 若也传 0 会在同一 key 上 clash，而非替换。
       const disposeEdit = slots.register({ name: 'tool.call.toolview', key: 'edit', priority: -1 }, DiffCard)
       const disposeWrite = slots.register({ name: 'tool.call.toolview', key: 'write', priority: -1 }, DiffCard)
+      const disposePatch = slots.register({ name: 'tool.call.toolview', key: PATCH_TOOL, priority: -1 }, DiffCard)
       return () => {
         disposeEdit()
         disposeWrite()
+        disposePatch()
       }
     })
 
@@ -1018,7 +1097,7 @@ const plugin = {
           if (tool === null || typeof tool !== 'object') continue
           if (typeof tool.name !== 'string' || tool.name === '') continue
           const toolName = tool.name
-          if (toolName === 'edit' || toolName === 'write') continue
+          if (toolName === 'edit' || toolName === 'write' || toolName === PATCH_TOOL) continue
           // 同名条目只认第一次。extraSpecs 刚清空，命中即已注册过。
           if (extraSpecs.has(toolName)) continue
           extraSpecs.set(toolName, toKeySpec(tool))
