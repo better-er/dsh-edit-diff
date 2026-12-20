@@ -32,9 +32,9 @@ export interface ExtraTool {
 
 /** 插件配置。volatile 字段才能在客户端读到解析后的值。 */
 export interface Config {
-  /** 为 true 时完整展现工具意图，按 old_string 与 new_string 的全部内容显示。默认开启。 */
+  /** 为 true 时完整展现工具意图，按 old_string 与 new_string 或 patch hunk 的全部内容显示。默认开启。 */
   showFullSnippet?: Volatile<boolean>
-  /** 除 edit 与 write 外，额外接管 diff 卡片显示的工具。 */
+  /** 除 edit、write 与 apply_patch 外，额外接管 diff 卡片显示的工具。 */
   extraTools?: Volatile<ExtraTool[]>
 }
 
