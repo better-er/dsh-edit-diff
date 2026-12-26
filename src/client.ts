@@ -1035,11 +1035,11 @@ function ensureStyle(): void {
 
 const plugin = {
   name: 'dsh-edit-diff',
-  inject: ['slots', 'timer'],
+  inject: ['slots', 'std:timer'],
   apply(ctx: PluginContext): void {
     const slots = ctx.get?.('slots') as SlotsService | undefined
     if (slots === undefined) return
-    const timer = ctx.get?.('timer') as TimerService | undefined
+    const timer = ctx.get?.('std:timer') as TimerService | undefined
     if (timer !== undefined && typeof timer.timeout === 'function') {
       timerRef.timeout = (callback, ms) => { timer.timeout(callback, ms) }
     }
@@ -1067,7 +1067,7 @@ const plugin = {
 
     // 设置页：一个开关控制卡片是否显示 old_string/new_string 的完整片段。
     // remote.settings 是可选依赖，缺服务时卡片照常接管，只是没有开关入口。
-    ctx.inject?.(['remote.settings'], (settingsCtx) => {
+    ctx.inject?.(['remote:settings'], (settingsCtx) => {
       const remote = settingsCtx.get?.('remote') as { settings?: SettingsRemote } | undefined
       slots.inject('settings.section', () => slots.register({
         name: 'settings.section',

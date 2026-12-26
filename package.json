@@ -1,6 +1,6 @@
 {
   "name": "dsh-edit-diff",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "「DSH·质量 diff」：接管 edit/write/apply_patch 及 extraTools 配置的其他工具卡片：按工具调用参数完整展现模型意图，未变化的行也显示，变化行做行内高亮；兼容 PTC 模式，标准可安装的 dsh 客户端插件",
   "homepage": "https://space.bilibili.com/497200545",
   "author": {
@@ -63,21 +63,21 @@
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.2.0",
-    "@deepseek-ai/dsh": "^0.3.0-rc.1",
-    "@deepseek-ai/dsh-client-ui-primitives": "^0.3.0-rc.1",
-    "@deepseek-ai/dsh-client-ui-slots": "^0.3.0-rc.1",
-    "@deepseek-ai/dsh-settings": "^0.3.0-rc.1",
-    "@deepseek-ai/schemastery": "^3.20.0"
+    "@deepseek-ai/cordis": "^4.3.0",
+    "@deepseek-ai/dsh": "^0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-primitives": "^0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-slots": "^0.4.0-rc.1",
+    "@deepseek-ai/dsh-settings": "^0.4.0-rc.1",
+    "@deepseek-ai/schemastery": "^3.21.0"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.2.0",
-    "@deepseek-ai/cosmokit": "^1.8.5",
-    "@deepseek-ai/dsh-client-ui-primitives": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-client-ui-slots": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-fs-patch": "0.3.0-rc.1",
-    "@deepseek-ai/dsh-settings": "0.3.0-rc.1",
-    "@deepseek-ai/schemastery": "^3.20.0",
+    "@deepseek-ai/cordis": "^4.3.0",
+    "@deepseek-ai/cosmokit": "^1.11.0",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-slots": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-fs-patch": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-settings": "0.4.0-rc.1",
+    "@deepseek-ai/schemastery": "^3.21.0",
     "@types/react": "~18.3.1",
     "tsdown": "^0.23.0",
     "typescript": "^5.9.3"
