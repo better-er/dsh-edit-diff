@@ -20,6 +20,8 @@ export const NS = 'dsh-edit-diff'
 export interface ExtraTool {
   /** wire 工具名，即 tool.call.toolview 的 key。 */
   name: string
+  /** 工具形态：省略按 edit/write 键名推断，patch 按 apply_patch 补丁格式解析。 */
+  kind?: 'patch'
   /** 读取文件路径的参数名，默认 file_path。 */
   pathKey?: string
   /** 读取旧文本的参数名，默认 old_string。 */
@@ -28,6 +30,8 @@ export interface ExtraTool {
   newKey?: string
   /** 读取整文件内容的参数名，默认 content。 */
   contentKey?: string
+  /** patch 形态读取补丁文本的参数名，默认 input。 */
+  inputKey?: string
 }
 
 /** 插件配置。volatile 字段才能在客户端读到解析后的值。 */
@@ -43,10 +47,12 @@ export const Config: Schema<{ showFullSnippet?: boolean; extraTools?: ExtraTool[
   showFullSnippet: Schema.boolean().default(true).volatile(),
   extraTools: Schema.array(Schema.object({
     name: Schema.string().required(),
+    kind: Schema.const('patch'),
     pathKey: Schema.string(),
     oldKey: Schema.string(),
     newKey: Schema.string(),
     contentKey: Schema.string(),
+    inputKey: Schema.string(),
   })).default([]).volatile(),
 })
 

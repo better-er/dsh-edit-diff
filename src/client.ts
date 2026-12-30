@@ -125,10 +125,12 @@ interface PluginContext {
 /** 浏览器端读到的 extraTools 条目。 */
 interface ExtraToolConfig {
   name: string
+  kind?: 'patch'
   pathKey?: string
   oldKey?: string
   newKey?: string
   contentKey?: string
+  inputKey?: string
 }
 
 /** settings 命名空间 dsh-edit-diff 的解析值。 */
@@ -173,8 +175,11 @@ interface KeySpec {
 /** 原生 edit 与 write 的参数名，也是未声明覆盖时的默认值。 */
 const DEFAULT_SPEC: KeySpec = { pathKey: 'file_path', oldKey: 'old_string', newKey: 'new_string', contentKey: 'content' }
 
-/** 额外接管的工具名到参数名，由 settings 的 extraTools 填充。 */
+/** 额外接管的 edit/write 型工具名到参数名，由 settings 的 extraTools 填充。 */
 const extraSpecs = new Map<string, KeySpec>()
+
+/** 额外接管的 patch 型工具名到补丁参数名，由 settings 的 extraTools 填充。 */
+const extraPatchKeys = new Map<string, string>()
 
 /** 把配置条目补全成完整参数名。 */
 function toKeySpec(tool: ExtraToolConfig): KeySpec {
@@ -188,6 +193,13 @@ function toKeySpec(tool: ExtraToolConfig): KeySpec {
 
 /** apply_patch 的 wire 工具名。 */
 const PATCH_TOOL = 'apply_patch'
+
+/** 取 patch 型工具读取补丁文本的参数名，非 patch 工具返回 null。 */
+function patchInputKeyFor(toolName: string | undefined): string | null {
+  if (toolName === PATCH_TOOL) return 'input'
+  if (toolName === undefined) return null
+  return extraPatchKeys.get(toolName) ?? null
+}
 
 /** 取工具名对应的参数名，非本插件接管的工具返回 null。 */
 function specFor(toolName: string | undefined): KeySpec | null {
@@ -518,10 +530,10 @@ function parseArgsRecord(argsRaw: string): Record<string, unknown> | null {
   } catch { return null }
 }
 
-/** 从已经解析的参数对象里取 apply_patch 的操作列表；input 缺失或语法有误时返回 null。 */
-function patchOperations(args: Record<string, unknown> | null): PatchOperation[] | null {
+/** 从已经解析的参数对象里取补丁工具的操作列表；补丁文本缺失或语法有误时返回 null。 */
+function patchOperations(args: Record<string, unknown> | null, inputKey: string = 'input'): PatchOperation[] | null {
   if (args === null) return null
-  const input = args.input
+  const input = args[inputKey]
   if (typeof input !== 'string') return null
   try { return parsePatch(input) } catch { return null }
 }
@@ -650,12 +662,13 @@ function metaStopped(block: ToolBlock): boolean {
 function buildCardModel(block: ToolBlock, toolName: string | undefined, cwd: string | undefined, showFullSnippet: boolean): CardModel {
   const done = 'kind' in block
   const spec = specFor(toolName)
-  const patchTool = toolName === PATCH_TOOL
+  const patchInputKey = patchInputKeyFor(toolName)
+  const patchTool = patchInputKey !== null
   const rawArgs = done ? (block.call?.argsRaw ?? '') : (block.argsRaw ?? '')
   const argsRaw = typeof rawArgs === 'string' ? rawArgs : ''
   const state: CardState = !done ? 'running' : block.error?.code === 'interrupted' ? 'stopped' : block.isError === true || metaStopped(block) ? 'error' : 'ok'
   const args = parseArgsRecord(argsRaw)
-  const patchOps = patchTool ? patchOperations(args) : null
+  const patchOps = patchTool ? patchOperations(args, patchInputKey) : null
   let kind: 'edit' | 'write' | null = toolName === 'edit' ? 'edit' : toolName === 'write' ? 'write' : null
   let filePath: string | undefined
   let summary = ''
@@ -1091,6 +1104,7 @@ const plugin = {
         setShowFullSnippet(readShowFullSnippet(value))
         const tools = Array.isArray(value?.extraTools) ? value.extraTools : []
         extraSpecs.clear()
+        extraPatchKeys.clear()
         // slots.inject 返回注销函数，slots.register 也是；两者都要收起来，否则旧注册留在槽位里，下一次 sync 会对同 key 同 priority 再注册一次并抛错。
         const disposers: Array<() => void> = []
         for (const tool of tools) {
@@ -1098,9 +1112,13 @@ const plugin = {
           if (typeof tool.name !== 'string' || tool.name === '') continue
           const toolName = tool.name
           if (toolName === 'edit' || toolName === 'write' || toolName === PATCH_TOOL) continue
-          // 同名条目只认第一次。extraSpecs 刚清空，命中即已注册过。
-          if (extraSpecs.has(toolName)) continue
-          extraSpecs.set(toolName, toKeySpec(tool))
+          // 同名条目只认第一次。两张表刚清空，命中即已注册过。
+          if (extraSpecs.has(toolName) || extraPatchKeys.has(toolName)) continue
+          if (tool.kind === 'patch') {
+            extraPatchKeys.set(toolName, typeof tool.inputKey === 'string' && tool.inputKey !== '' ? tool.inputKey : 'input')
+          } else {
+            extraSpecs.set(toolName, toKeySpec(tool))
+          }
           disposers.push(slots.inject('tool.call.toolview', () =>
             slots.register({ name: 'tool.call.toolview', key: toolName, priority: -1 }, DiffCard)))
         }
