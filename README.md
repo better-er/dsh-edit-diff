@@ -16,7 +16,7 @@
 
 它是这四件里的头一件。写入这件事第一次看得清之后，才显出另外三处漏：覆写不可逆、内容不合法、远程够不着。对应的分别是 [dsh-write-create-only](https://github.com/better-er/dsh-write-create-only)、[dsh-write-rule-guard](https://github.com/better-er/dsh-write-rule-guard) 与 [dsh-remote-file-system](https://github.com/better-er/dsh-remote-file-system)，四件的首次提交时间也与这层先后一致。
 
-本插件默认已接管最后那件的 `edit_remote` 与 `write_remote`，见下面的 `extraTools`。
+本插件默认已接管最后那件的 `edit_remote`、`write_remote` 与 `apply_patch_remote`，见下面的 `extraTools`。
 
 ## 功能
 
@@ -32,7 +32,7 @@
 - **复制与统计**：复制成 markdown diff 代码块，块前写相对路径，删除行 `-`、新增行 `+`、未变化行一个空格前缀；底部 `└ +A -R · N file(s)` 变更统计。
 - **单文件与多文件**：`edit` / `write` / `apply_patch` 全部接管，覆盖新建只显示绿色新增，纯删、多 hunk 等场景。`apply_patch` 的 add / update 按补丁里的 hunk 解析，多 hunk 逐个显示；含 delete 的补丁在 settle 后改用 `meta.diffs` 呈现已删除的旧内容。多文件依次列出全部路径。
 - **PTC 模式兼容**：`run_code` 子调用中的 `edit` / `write` / `apply_patch` 同样显示优化后的修改 diff，通过 `callId` 中的 `:code:` 标记识别子调用。注意 `write` 是全文件覆写，无旧内容，只能显示全新增；想看精确 diff 应使用 `edit`。
-- **接管其他工具**：`extraTools` 让 [dsh-remote-file-system](https://github.com/better-er/dsh-remote-file-system) 的 `edit_remote`、`write_remote` 一并使用优化显示，插件已默认开启这两个，参数名不同的工具可逐项覆盖。
+- **接管其他工具**：`extraTools` 让 [dsh-remote-file-system](https://github.com/better-er/dsh-remote-file-system) 的 `edit_remote`、`write_remote`、`apply_patch_remote` 一并使用优化显示，插件已默认开启这三个，参数名或形态不同的工具可逐项覆盖。
 
 ## 它长什么样
 
@@ -96,9 +96,9 @@ dsh plugin --profile web remove dsh-edit-diff
 
 ### 额外工具
 
-`extraTools` 列出 `edit`、`write` 与 `apply_patch` 之外要接管的工具。每条写工具名和读取参数用的参数名，参数名省略时按 `file_path`、`old_string`、`new_string`、`content` 取值。
+`extraTools` 列出 `edit`、`write` 与 `apply_patch` 之外要接管的工具。每条写工具名和读取参数用的参数名，参数名省略时按 `file_path`、`old_string`、`new_string`、`content` 取值；声明 `kind: patch` 时按 `apply_patch` 补丁格式解析，补丁参数名默认为 `input`，可用 `inputKey` 覆盖。
 
-插件自带的 `cordis.patch.yml` 已经默认接管 [dsh-remote-file-system](https://github.com/better-er/dsh-remote-file-system) 的这两个远程工具：
+插件自带的 `cordis.patch.yml` 已经默认接管 [dsh-remote-file-system](https://github.com/better-er/dsh-remote-file-system) 的这三个远程工具：
 
 ```yaml
 - insert:
@@ -108,6 +108,8 @@ dsh plugin --profile web remove dsh-edit-diff
         extraTools:
           - name: edit_remote
           - name: write_remote
+          - name: apply_patch_remote
+            kind: patch
 ```
 
 它们的参数名和原生一致，只写名字即可。参数名不同的工具再补：
